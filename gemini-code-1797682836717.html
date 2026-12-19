@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flight Radar Pro — Full Edition</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root {
+      --bg: #070d19; --panel: rgba(13, 22, 38, 0.94); --border: #1e293b;
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #0ea5e9;
+      --gold: #facc15; --mil: #ef4444; --ok: #10b981;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body, #map { width: 100%; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; overflow: hidden; }
+    #map { position: relative; z-index: 1; }
+
+    #topbar {
+      position: fixed; top: 8px; left: 8px; right: 8px; z-index: 1000;
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 7px 10px; backdrop-filter: blur(8px);
+    }
+    input, select, button {
+      background: #0f172a; color: var(--text); border: 1px solid #334155;
+      border-radius: 7px; padding: 5px 8px; font-size: 12px;
+    }
+    input { min-width: 145px; }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #04101c; }
+    button.active-mil { background: var(--mil); border-color: #f87171; color: #fff; }
+    button.active-ok { background: var(--ok); border-color: #34d399; color: #041a12; }
+    #status { margin-left: auto; font-size: 11px; color: var(--muted); }
+
+    #tileNotice {
+      position: fixed; left: 10px; bottom: 48px; z-index: 1000;
+      background: rgba(127, 29, 29, 0.92); color: #fecaca; padding: 6px 10px;
+      border-radius: 7px; font-size: 11px; display: none; border: 1px solid #f87171;
+    }
+
+    #flightList {
+      position: fixed; left: 8px; bottom: 48px; width: min(315px, calc(100vw - 16px));
+      max-height: 36vh; overflow-y: auto; z-index: 999;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px; display: block;
+    }
+    .f-row { display: flex; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid #172033; font-size: 12px; cursor: pointer; }
+    .f-row:hover { background: #132038; }
+
+    #drawer {
+      position: fixed; right: 8px; bottom: 48px; width: min(365px, calc(100vw - 16px));
+      max-height: 62vh; overflow-y: auto; z-index: 1000;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; display: none; box-shadow: 0 12px 32px rgba(0,0,0,0.65);
+    }
+    .drawer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; margin: 8px 0; }
+    .card { background: #0b1324; border: 1px solid #1e293b; border-radius: 8px; padding: 7px 8px; }
+    .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .val { font-size: 13px; font-weight: 700; margin-top: 2px; }
+    canvas#telemetryChart { width: 100%; height: 90px; background: #060b14; border-radius: 8px; border: 1px solid #1e293b; margin-top: 6px; }
+
+    #replayBar {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 8px; z-index: 998;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 999px;
+      padding: 5px 14px; display: flex; gap: 8px; align-items: center; font-size: 11px;
+    }
+
+    .plane-icon { font-size: 18px; color: var(--gold); text-shadow: 0 0 6px #000; display: flex; align-items: center; justify-content: center; }
+    .plane-icon.mil { color: #f87171; font-size: 20px; }
+    .plane-icon.selected { color: #38bdf8; filter: drop-shadow(0 0 8px #38bdf8); font-size: 22px; }
+    .apt-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); border: 1.5px solid #fff; }
+    .apt-dot.large { width: 11px; height: 11px; background: #38bdf8; }
+    .pill { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; }
+    .pill-mil { background: #7f1d1d; color: #fecaca; }
+    .pill-ok { background: #064e3b; color: #a7f3d0; }
+  </style>
+</head>
+<body>
+  <div id="topbar">
+    <input id="qInput" placeholder="Tìm callsign, ICAO24, sân bay..." />
+    <select id="layerSelect" title="Kiểu bản đồ">
+      <option value="sat">Vệ tinh (Esri)</option>
+      <option value="street">Bản đồ đường (Esri)</option>
+      <option value="topo">Địa hình (USGS)</option>
+    </select>
+    <select id="altFilter" title="Độ cao tối thiểu">
+      <option value="0">Alt ≥ 0m</option>
+      <option value="3000">Alt ≥ 3,000m</option>
+      <option value="8000">Alt ≥ 8,000m</option>
+    </select>
+    <select id="intervalSelect" title="Chu kỳ làm mới">
+      <option value="30000">30s</option>
+      <option value="60000">60s</option>
+      <option value="120000">120s</option>
+    </select>
+    <button id="btnMil">MIL</button>
+    <button id="btnClimb">Leo/Hạ</button>
+    <button id="btnTrail">Trail</button>
+    <button id="btnWeather">Mưa Radar</button>
+    <button id="btnApt">Sân bay</button>
+    <button id="btnList" class="active-ok">Danh sách</button>
+    <button id="btnWatch">★ Watch</button>
+    <button id="btnExportJson" title="Xuất bộ lọc & Watchlist ra JSON">Xuất JSON</button>
+    <button id="btnImportJson" title="Nhập bộ lọc & Watchlist từ JSON">Nhập JSON</button>
+    <input id="jsonFileInput" type="file" accept=".json,application/json" style="display:none" />
+    <button id="btnHome">Đà Nẵng</button>
+    <button id="btnReset">Reset</button>
+    <button id="btnRefresh" class="primary">Cập nhật</button>
+    <span id="status">Đang khởi tạo...</span>
+  </div>
+
+  <div id="map"></div>
+  <div id="tileNotice">Tile nền đang lỗi — đã tự chuyển sang lớp dự phòng.</div>
+  <div id="flightList"><div style="padding:8px;font-size:12px;color:var(--muted)">Đang tải danh sách chuyến bay...</div></div>
+
+  <div id="drawer">
+    <div class="drawer-head">
+      <div><strong id="dCallsign">---</strong> <span id="dBadge"></span></div>
+      <div style="display:flex;gap:6px">
+        <button id="btnFollow">Lock</button>
+        <button id="btnStar">☆ Lưu</button>
+        <button id="btnCloseDrawer">✕</button>
+      </div>
+    </div>
+    <div id="dSub" style="font-size:11px;color:var(--muted)"></div>
+    <div class="grid2" id="dGrid"></div>
+    <div class="lbl">Lịch sử độ cao (m) trong phiên</div>
+    <canvas id="telemetryChart" width="320" height="90"></canvas>
+  </div>
+
+  <div id="replayBar">
+    <span>Replay đệm:</span>
+    <input id="replaySlider" type="range" min="0" max="0" value="0" style="width:135px;padding:0" />
+    <button id="btnLive">LIVE</button>
+    <span id="replayLabel">LIVE</span>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const DAD = [16.0544, 108.2022];
+    const FILTER_KEY = 'fr_filters_v3';
+    const WATCH_KEY = 'fr_watchlist';
+    const MIL_PREFIXES = ['RCH','REACH','CNV','NATO','RRR','ASCOT','FAF','CTM','GAF','IAM','ASY','CFC','PLF','HAF','TUAF','KAF','RFF','VNV','A400','C17','KC10','K35','HERC','PAT','SAM','EXEC'];
+
+    const defaultCfg = {
+      q: '', layer: 'sat', alt: '0', interval: '30000',
+      onlyMil: false, onlyClimb: false, showTrail: true, showWeather: true, showApt: true, followSelected: false,
+      center: DAD, zoom: 7
+    };
+
+    function sanitizeCfg(raw) {
+      const merged = { ...defaultCfg, ...(raw && typeof raw === 'object' ? raw : {}) };
+      if (!['sat', 'street', 'topo'].includes(merged.layer)) merged.layer = 'sat';
+      if (!['0', '3000', '8000'].includes(String(merged.alt))) merged.alt = '0';
+      if (!['30000', '60000', '120000'].includes(String(merged.interval))) merged.interval = '30000';
+      merged.q = typeof merged.q === 'string' ? merged.q.slice(0, 64) : '';
+      for (const k of ['onlyMil', 'onlyClimb', 'showTrail', 'showWeather', 'showApt', 'followSelected']) {
+        merged[k] = Boolean(merged[k]);
+      }
+      if (!Array.isArray(merged.center) || merged.center.length !== 2 || !merged.center.every(Number.isFinite)) merged.center = DAD;
+      if (!Number.isFinite(merged.zoom) || merged.zoom < 2 || merged.zoom > 18) merged.zoom = 7;
+      return merged;
+    }
+
+    function sanitizeWatchlist(raw) {
+      if (!Array.isArray(raw)) return [];
+      const clean = raw.filter(x => typeof x === 'string').map(x => x.trim().toLowerCase()).filter(x => /^[0-9a-f]{4,8}$/.test(x));
+      return [...new Set(clean)].slice(0, 200);
+    }
+
+    let cfg = defaultCfg;
+    try { cfg = sanitizeCfg(JSON.parse(localStorage.getItem(FILTER_KEY) || '{}')); } catch { cfg = { ...defaultCfg }; }
+
+    const map = L.map('map', { preferCanvas: true }).setView(cfg.center, cfg.zoom);
+
+    const tileDefs = {
+      sat: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', opt: { maxZoom: 19, crossOrigin: true, attribution: '&copy; Esri' }, fallback: 'street' },
+      street: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', opt: { maxZoom: 19, crossOrigin: true, attribution: '&copy; Esri' }, fallback: 'topo' },
+      topo: { url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}', opt: { maxZoom: 16, crossOrigin: true, attribution: '&copy; USGS' }, fallback: 'sat' }
+    };
+
+    let baseLayer = null, tileErrCount = 0;
+    function setBaseLayer(key, isFallback = false) {
+      const def = tileDefs[key] || tileDefs.sat;
+      if (baseLayer) map.removeLayer(baseLayer);
+      tileErrCount = 0;
+      baseLayer = L.tileLayer(def.url, def.opt);
+      baseLayer.on('tileerror', () => {
+        tileErrCount++;
+        if (tileErrCount >= 4 && def.fallback && def.fallback !== key) {
+          layerSelect.value = def.fallback; cfg.layer = def.fallback; saveCfg(); setBaseLayer(def.fallback, true);
+        } else if (tileErrCount >= 8) {
+          tileNotice.textContent = 'Không tải được tile nền — kiểm tra mạng hoặc CDN.'; tileNotice.style.display = 'block';
+        }
+      });
+      baseLayer.on('tileload', () => { if (!isFallback) tileNotice.style.display = 'none'; });
+      if (isFallback) { tileNotice.textContent = `Lớp ${key.toUpperCase()} lỗi — đã tự chuyển sang ${def.fallback.toUpperCase()}.`; tileNotice.style.display = 'block'; }
+      baseLayer.addTo(map);
+      requestAnimationFrame(() => map.invalidateSize());
+    }
+
+    async function fetchWithTimeout(url, timeoutMs = 8000) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        return await fetch(url, { signal: ctrl.signal });
+      } finally {
+        clearTimeout(t);
+      }
+    }
+
+    let weatherLayer = null;
+    async function loadWeatherRadar() {
+      try {
+        const res = await fetchWithTimeout('https://api.rainviewer.com/public/weather-maps.json');
+        if (!res.ok) return;
+        const j = await res.json();
+        const latest = j.radar?.past?.slice(-1)[0];
+        if (!latest) return;
+        if (weatherLayer) map.removeLayer(weatherLayer);
+        weatherLayer = L.tileLayer(`${j.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`, { opacity: 0.45, zIndex: 200 });
+        if (cfg.showWeather) weatherLayer.addTo(map);
+      } catch {}
+    }
+
+    const planeLayer = L.layerGroup().addTo(map);
+    const trailLayer = L.layerGroup().addTo(map);
+    const vectorLayer = L.layerGroup().addTo(map);
+    const airportLayer = L.layerGroup().addTo(map);
+
+    let snapshots = [], replayIndex = -1, selectedIcao = null, activeSource = 'Đệm';
+    let watchlist = new Set(sanitizeWatchlist(JSON.parse(localStorage.getItem(WATCH_KEY) || '[]')));
+    let hexCache = new Map(), trailMap = new Map(), altHistoryMap = new Map(), airports = [];
+    let isFetching = false, backoffMs = 0, lastFetchTs = 0, pollTimer = null, moveTimer = null;
+
+    const isMil = cs => MIL_PREFIXES.some(p => (cs || '').trim().toUpperCase().startsWith(p));
+
+    function saveCfg() {
+      const c = map.getCenter();
+      cfg.center = [Number(c.lat.toFixed(4)), Number(c.lng.toFixed(4))];
+      cfg.zoom = map.getZoom(); cfg.q = qInput.value; cfg.layer = layerSelect.value; cfg.alt = altFilter.value; cfg.interval = intervalSelect.value;
+      localStorage.setItem(FILTER_KEY, JSON.stringify(cfg));
+    }
+
+    function saveWatchlist() { localStorage.setItem(WATCH_KEY, JSON.stringify([...watchlist])); }
+
+    function exportBackupJson() {
+      saveCfg(); saveWatchlist();
+      const payload = { schema: 'fr_backup_v1', exportedAt: new Date().toISOString(), [FILTER_KEY]: cfg, [WATCH_KEY]: [...watchlist] };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `flight-radar-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+      URL.revokeObjectURL(url);
+      status.textContent = `Đã xuất JSON (${watchlist.size} Watchlist)`;
+    }
+
+    async function importBackupJson(file) {
+      try {
+        const data = JSON.parse(await file.text());
+        const rawFilters = data[FILTER_KEY] || data.fr_filters_v2 || data.filters || null;
+        const rawWatch = data[WATCH_KEY] || data.watchlist || null;
+        if (!rawFilters && !rawWatch) throw new Error('Thiếu cấu hình bộ lọc hoặc fr_watchlist');
+        if (rawFilters) {
+          cfg = sanitizeCfg(rawFilters); localStorage.setItem(FILTER_KEY, JSON.stringify(cfg));
+          map.setView(cfg.center, cfg.zoom); setBaseLayer(cfg.layer);
+          if (weatherLayer) cfg.showWeather ? weatherLayer.addTo(map) : map.removeLayer(weatherLayer);
+        }
+        if (rawWatch) { watchlist = new Set(sanitizeWatchlist(rawWatch)); saveWatchlist(); }
+        syncUI(); renderAirports(); renderAll(); map.invalidateSize();
+        status.textContent = `Đã nhập JSON (${watchlist.size} Watchlist)`;
+      } catch (e) { alert('Lỗi nhập JSON: ' + e.message); }
+    }
+
+    function syncUI() {
+      qInput.value = cfg.q; layerSelect.value = cfg.layer; altFilter.value = cfg.alt; intervalSelect.value = cfg.interval;
+      btnMil.className = cfg.onlyMil ? 'active-mil' : '';
+      btnClimb.className = cfg.onlyClimb ? 'active-ok' : '';
+      btnTrail.className = cfg.showTrail ? 'active-ok' : '';
+      btnWeather.className = cfg.showWeather ? 'active-ok' : '';
+      btnApt.className = cfg.showApt ? 'active-ok' : '';
+      btnFollow.className = cfg.followSelected ? 'active-ok' : '';
+      btnList.className = flightList.style.display === 'block' ? 'active-ok' : '';
+      btnWatch.textContent = `★ Watch (${watchlist.size})`;
+    }
+
+    async function loadAirports() {
+      try {
+        const csv = await (await fetchWithTimeout('https://davidmegginson.github.io/ourairports-data/airports.csv', 12000)).text();
+        const lines = csv.split('\n');
+        for (let i = 1; i < lines.length; i++) {
+          const cols = lines[i].match(/(".*?"|[^",\s]+)(?=\s*,|\s*$)/g);
+          if (!cols || cols.length < 14) continue;
+          const type = cols[2]?.replace(/"/g, '');
+          if (type !== 'large_airport' && type !== 'medium_airport') continue;
+          const lat = parseFloat(cols[4]), lon = parseFloat(cols[5]);
+          if (isNaN(lat) || isNaN(lon)) continue;
+          airports.push({ ident: cols[1].replace(/"/g, ''), type, name: cols[3].replace(/"/g, ''), lat, lon, country: cols[8]?.replace(/"/g, '') || '', iata: cols[13]?.replace(/"/g, '') || '' });
+        }
+        renderAirports();
+      } catch {}
+    }
+
+    function renderAirports() {
+      airportLayer.clearLayers();
+      if (!cfg.showApt) return;
+      const b = map.getBounds(), z = map.getZoom(), q = qInput.value.trim().toLowerCase();
+      let n = 0;
+      for (const a of airports) {
+        if (z < 6 && a.type !== 'large_airport') continue;
+        if (!b.contains([a.lat, a.lon])) continue;
+        if (q && !a.ident.toLowerCase().includes(q) && !a.iata.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q)) continue;
+        if (n++ > 250) break;
+        const icon = L.divIcon({ className: '', html: `<div class="apt-dot ${a.type==='large_airport'?'large':''}"></div>`, iconSize:[10,10] });
+        L.marker([a.lat, a.lon], { icon }).bindPopup(`<b>${a.name}</b><br/>IATA: ${a.iata || '-'} | ICAO: ${a.ident}<br/>Quốc gia: ${a.country}`).addTo(airportLayer);
+      }
+    }
+
+    async function fetchHex(icao) {
+      if (hexCache.has(icao)) return hexCache.get(icao);
+      try {
+        const res = await fetchWithTimeout(`https://hexdb.io/api/v1/aircraft/${icao.toUpperCase()}`, 6000);
+        const data = res.ok ? await res.json() : {};
+        hexCache.set(icao, data); return data;
+      } catch { return {}; }
+    }
+
+    function computeVector(lat, lon, headingDeg, speedMs, seconds = 180) {
+      const dist = (speedMs || 0) * seconds, R = 6371000, brng = (headingDeg || 0) * Math.PI / 180;
+      const lat1 = lat * Math.PI / 180, lon1 = lon * Math.PI / 180;
+      const lat2 = Math.asin(Math.sin(lat1)*Math.cos(dist/R) + Math.cos(lat1)*Math.sin(dist/R)*Math.cos(brng));
+      const lon2 = lon1 + Math.atan2(Math.sin(brng)*Math.sin(dist/R)*Math.cos(lat1), Math.cos(dist/R)-Math.sin(lat1)*Math.sin(lat2));
+      return [lat2*180/Math.PI, lon2*180/Math.PI];
+    }
+
+    function currentStates() {
+      return replayIndex >= 0 ? (snapshots[replayIndex]?.states || []) : (snapshots.at(-1)?.states || []);
+    }
+
+    function renderAll() {
+      planeLayer.clearLayers(); trailLayer.clearLayers(); vectorLayer.clearLayers();
+      const q = qInput.value.trim().toLowerCase(), minAlt = Number(altFilter.value), states = currentStates(), rows = [];
+
+      for (const s of states) {
+        const [icao, csRaw, , , , lon, lat, alt, onGround, vel, trk, vRate] = s;
+        if (lat == null || lon == null || onGround) continue;
+        const cs = (csRaw || '').trim(), mil = isMil(cs), altM = alt ?? 0, vr = vRate ?? 0;
+        if (cfg.onlyMil && !mil) continue;
+        if (cfg.onlyClimb && Math.abs(vr) < 1.5) continue;
+        if (altM < minAlt) continue;
+        if (q && !cs.toLowerCase().includes(q) && !icao.toLowerCase().includes(q)) continue;
+
+        const isSel = icao === selectedIcao;
+        const icon = L.divIcon({ className: '', html: `<div class="plane-icon ${mil?'mil':''} ${isSel?'selected':''}" style="transform:rotate(${trk||0}deg)">✈</div>`, iconSize: [24,24], iconAnchor: [12,12] });
+        const marker = L.marker([lat, lon], { icon }).addTo(planeLayer);
+        marker.on('click', () => openDrawer(icao, s));
+
+        const pts = trailMap.get(icao) || [];
+        if (cfg.showTrail && pts.length > 1) L.polyline(pts, { color: isSel ? '#38bdf8' : (mil ? '#ef4444' : '#facc15'), weight: isSel ? 3 : 1.5, opacity: isSel ? 0.95 : 0.55 }).addTo(trailLayer);
+        if (isSel) {
+          L.polyline([[lat, lon], computeVector(lat, lon, trk, vel, 180)], { color: '#38bdf8', weight: 2, dashArray: '6,6' }).addTo(vectorLayer);
+          if (cfg.followSelected) map.panTo([lat, lon], { animate: true, duration: 0.4 });
+          updateDrawerData(icao, s);
+        }
+        rows.push({ icao, cs, altM, vel: Math.round((vel||0)*3.6), mil, starred: watchlist.has(icao) });
+      }
+
+      if (flightList.style.display === 'block') {
+        flightList.innerHTML = rows.slice(0, 60).map(r => `<div class="f-row" onclick="selectFromList('${r.icao}')"><span>${r.starred?'★ ':''}<b>${r.cs || r.icao}</b> ${r.mil?'<span class="pill pill-mil">MIL</span>':''}</span><span>${r.altM}m · ${r.vel}km/h</span></div>`).join('') || '<div style="padding:8px;font-size:12px">Không có chuyến bay khớp bộ lọc</div>';
+      }
+
+      const age = lastFetchTs ? ` · ${Math.round((Date.now()-lastFetchTs)/1000)}s` : '';
+      const bo = backoffMs ? ` · Backoff ${Math.round(backoffMs/1000)}s` : '';
+      status.textContent = `Bay: ${rows.length} | ${activeSource} | Đệm: ${snapshots.length}${age}${bo}`;
+    }
+
+    window.selectFromList = (icao) => {
+      const s = currentStates().find(x => x[0] === icao);
+      if (s) { selectedIcao = icao; map.setView([s[6], s[5]], Math.max(map.getZoom(), 8)); openDrawer(icao, s); renderAll(); }
+    };
+
+    function drawChart(icao) {
+      const ctx = telemetryChart.getContext('2d'), arr = altHistoryMap.get(icao) || [];
+      ctx.clearRect(0, 0, telemetryChart.width, telemetryChart.height);
+      if (arr.length < 2) return;
+      const max = Math.max(...arr, 1), min = Math.min(...arr, 0);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.beginPath();
+      arr.forEach((v, i) => {
+        const x = (i / (arr.length - 1)) * (telemetryChart.width - 16) + 8;
+        const y = telemetryChart.height - 10 - ((v - min) / (max - min || 1)) * (telemetryChart.height - 24);
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    async function updateDrawerData(icao, s) {
+      const [ , csRaw, country, , , , , alt, , vel, trk, vRate, , , squawk ] = s;
+      const cs = (csRaw || 'N/A').trim(), mil = isMil(cs), hex = await fetchHex(icao);
+      dCallsign.textContent = cs;
+      dBadge.innerHTML = mil ? '<span class="pill pill-mil">MIL</span>' : '<span class="pill pill-ok">ADS-B</span>';
+      dSub.textContent = `ICAO24: ${icao.toUpperCase()} · ${country || '-'} · ${hex.RegisteredOwners || ''}`;
+      dGrid.innerHTML = `
+        <div class="card"><div class="lbl">Dòng máy bay</div><div class="val">${hex.Type || hex.ICAOTypeCode || '---'}</div></div>
+        <div class="card"><div class="lbl">Đăng bạ</div><div class="val">${hex.Registration || '---'}</div></div>
+        <div class="card"><div class="lbl">Độ cao</div><div class="val">${Math.round(alt||0)} m (${Math.round((alt||0)*3.28084)} ft)</div></div>
+        <div class="card"><div class="lbl">Tốc độ</div><div class="val">${Math.round((vel||0)*3.6)} km/h (${Math.round((vel||0)*1.94384)} kt)</div></div>
+        <div class="card"><div class="lbl">Tốc độ đứng</div><div class="val">${(vRate||0).toFixed(1)} m/s</div></div>
+        <div class="card"><div class="lbl">Hướng / Squawk</div><div class="val">${Math.round(trk||0)}° / ${squawk || '-'}</div></div>
+      `;
+      btnStar.textContent = watchlist.has(icao) ? '★ Đã lưu' : '☆ Lưu';
+      drawChart(icao);
+    }
+
+    function openDrawer(icao, s) { selectedIcao = icao; drawer.style.display = 'block'; updateDrawerData(icao, s); renderAll(); }
+
+    function normalizeAdsbLol(acList) {
+      return (Array.isArray(acList) ? acList : []).map(a => {
+        const altFt = typeof a.alt_baro === 'number' ? a.alt_baro : (a.alt_geom || 0);
+        return [
+          (a.hex || '').toLowerCase(),
+          (a.flight || '').trim(),
+          a.r || '', 0, 0,
+          a.lon, a.lat,
+          altFt * 0.3048,
+          a.alt_baro === 'ground',
+          (a.gs || 0) * 0.514444,
+          a.track ?? 0,
+          (a.baro_rate || 0) * 0.00508,
+          null, null, a.squawk || ''
+        ];
+      });
+    }
+
+    async function fetchFromAdsbLol() {
+      const c = map.getCenter(), b = map.getBounds();
+      const distNm = Math.min(250, Math.max(50, Math.round((map.distance(b.getSouthWest(), b.getNorthEast()) / 2000) * 0.539957)));
+      const res = await fetchWithTimeout(`https://api.adsb.lol/v2/lat/${c.lat.toFixed(3)}/lon/${c.lng.toFixed(3)}/dist/${distNm}`);
+      if (!res.ok) throw new Error(`adsb.lol HTTP ${res.status}`);
+      return normalizeAdsbLol((await res.json()).ac);
+    }
+
+    async function fetchFromOpenSky() {
+      const b = map.getBounds();
+      const url = `https://opensky-network.org/api/states/all?lamin=${b.getSouth().toFixed(2)}&lomin=${b.getWest().toFixed(2)}&lamax=${b.getNorth().toFixed(2)}&lomax=${b.getEast().toFixed(2)}`;
+      const res = await fetchWithTimeout(url);
+      if (res.status === 429) throw new Error('OpenSky HTTP 429');
+      if (!res.ok) throw new Error(`OpenSky HTTP ${res.status}`);
+      const data = await res.json();
+      return Array.isArray(data.states) ? data.states : [];
+    }
+
+    function schedulePoll() {
+      clearTimeout(pollTimer);
+      if (document.hidden || replayIndex >= 0) return;
+      pollTimer = setTimeout(() => fetchStates(false), Math.max(Number(cfg.interval) || 30000, backoffMs));
+    }
+
+    async function fetchStates(force = false) {
+      if (replayIndex >= 0 || isFetching) return;
+      if (!force && backoffMs && (Date.now() - lastFetchTs) < backoffMs) return schedulePoll();
+      isFetching = true;
+      try {
+        let states = [];
+        try {
+          states = await fetchFromAdsbLol();
+          activeSource = 'adsb.lol';
+          backoffMs = 0;
+        } catch {
+          states = await fetchFromOpenSky();
+          activeSource = 'OpenSky';
+        }
+
+        lastFetchTs = Date.now();
+        snapshots.push({ ts: lastFetchTs, states });
+        if (snapshots.length > 40) snapshots.shift();
+        for (const s of states) {
+          const [icao, , , , , lon, lat, alt, onGround] = s;
+          if (lat == null || lon == null || onGround) continue;
+          const pts = trailMap.get(icao) || []; pts.push([lat, lon]); if (pts.length > 30) pts.shift(); trailMap.set(icao, pts);
+          const h = altHistoryMap.get(icao) || []; h.push(Math.round(alt || 0)); if (h.length > 30) h.shift(); altHistoryMap.set(icao, h);
+        }
+        replaySlider.max = Math.max(0, snapshots.length - 1);
+        replaySlider.value = replaySlider.max;
+        renderAll();
+      } catch (e) {
+        status.textContent = `Không có luồng bay · ${e.name === 'AbortError' ? 'Timeout' : e.message}`;
+      } finally {
+        isFetching = false;
+        schedulePoll();
+      }
+    }
+
+    syncUI();
+    setBaseLayer(cfg.layer);
+
+    qInput.oninput = () => { saveCfg(); renderAll(); renderAirports(); };
+    layerSelect.onchange = () => { cfg.layer = layerSelect.value; setBaseLayer(cfg.layer); saveCfg(); };
+    altFilter.onchange = () => { saveCfg(); renderAll(); };
+    intervalSelect.onchange = () => { cfg.interval = intervalSelect.value; backoffMs = 0; saveCfg(); schedulePoll(); };
+    btnMil.onclick = () => { cfg.onlyMil = !cfg.onlyMil; syncUI(); saveCfg(); renderAll(); };
+    btnClimb.onclick = () => { cfg.onlyClimb = !cfg.onlyClimb; syncUI(); saveCfg(); renderAll(); };
+    btnTrail.onclick = () => { cfg.showTrail = !cfg.showTrail; syncUI(); saveCfg(); renderAll(); };
+    btnWeather.onclick = () => { cfg.showWeather = !cfg.showWeather; syncUI(); saveCfg(); if (weatherLayer) cfg.showWeather ? weatherLayer.addTo(map) : map.removeLayer(weatherLayer); };
+    btnApt.onclick = () => { cfg.showApt = !cfg.showApt; syncUI(); saveCfg(); renderAirports(); };
+    btnList.onclick = () => { flightList.style.display = flightList.style.display === 'block' ? 'none' : 'block'; syncUI(); renderAll(); };
+    btnWatch.onclick = () => { if (!watchlist.size) return alert('Chưa có máy bay trong Watchlist'); qInput.value = [...watchlist][0]; saveCfg(); renderAll(); };
+    btnExportJson.onclick = exportBackupJson;
+    btnImportJson.onclick = () => { jsonFileInput.value = ''; jsonFileInput.click(); };
+    jsonFileInput.onchange = e => { const f = e.target.files?.[0]; if (f) importBackupJson(f); };
+    btnHome.onclick = () => { map.setView(DAD, 7); saveCfg(); fetchStates(true); };
+    btnReset.onclick = () => { localStorage.removeItem(FILTER_KEY); cfg = { ...defaultCfg }; map.setView(DAD, 7); syncUI(); setBaseLayer(cfg.layer); renderAll(); renderAirports(); };
+    btnRefresh.onclick = () => { backoffMs = 0; fetchStates(true); };
+    btnFollow.onclick = () => { cfg.followSelected = !cfg.followSelected; syncUI(); saveCfg(); };
+    btnStar.onclick = () => { if (!selectedIcao) return; watchlist.has(selectedIcao) ? watchlist.delete(selectedIcao) : watchlist.add(selectedIcao); saveWatchlist(); syncUI(); btnStar.textContent = watchlist.has(selectedIcao) ? '★ Đã lưu' : '☆ Lưu'; };
+    btnCloseDrawer.onclick = () => { drawer.style.display = 'none'; cfg.followSelected = false; selectedIcao = null; syncUI(); saveCfg(); renderAll(); };
+    replaySlider.oninput = () => { replayIndex = Number(replaySlider.value); replayLabel.textContent = new Date(snapshots[replayIndex]?.ts || Date.now()).toLocaleTimeString(); renderAll(); };
+    btnLive.onclick = () => { replayIndex = -1; replayLabel.textContent = 'LIVE'; schedulePoll(); renderAll(); };
+
+    map.on('moveend', () => { map.invalidateSize(); renderAirports(); saveCfg(); clearTimeout(moveTimer); moveTimer = setTimeout(() => fetchStates(false), 900); });
+    window.addEventListener('resize', () => map.invalidateSize());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(pollTimer); else { map.invalidateSize(); schedulePoll(); } });
+
+    setTimeout(() => map.invalidateSize(), 250);
+    loadAirports();
+    loadWeatherRadar();
+    fetchStates(true);
+    setInterval(loadWeatherRadar, 300000);
+  </script>
+</body>
+</html>
